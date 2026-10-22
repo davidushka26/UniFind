@@ -1,0 +1,56 @@
+name: Server checks
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure a temporary database password
+        run: printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" > .env
+      - name: Validate Compose
+        run: |
+          docker compose --profile test config --quiet
+          docker compose -f compose.yaml -f compose.dev.yaml config --quiet
+      - name: Build and run all tests with PostgreSQL
+        run: docker compose --profile test run --build --rm tests
+      - name: Start the server and check health
+        run: |
+          docker compose up -d --build server
+          for attempt in $(seq 1 30); do
+            if curl --fail http://localhost:8080/health; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs server
+          exit 1
+      - name: Run the complete return workflow over HTTP
+        shell: pwsh
+        run: ./scripts/demo.ps1
+      - name: Verify persistence after recreating the database and server containers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $before = (Invoke-RestMethod 'http://localhost:8080/api/v1/posts?status=RETURNED').items |
+            Where-Object title -eq 'Headphones found' | Select-Object -First 1
+          if (-not $before) { throw 'The completed demo post is missing' }
+          docker compose up -d --force-recreate db server
+          if ($LASTEXITCODE -ne 0) { throw 'Container recreation failed' }
+          $ready = $false
+          for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            try {
+              $ready = (Invoke-RestMethod 'http://localhost:8080/health' -TimeoutSec 5).status -eq 'UP'
+              if ($ready) { break }
+            } catch { }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $ready) { throw 'The server did not recover after container recreation' }
+          $after = Invoke-RestMethod "http://localhost:8080/api/v1/posts/$($before.id)"
+          if ($after.id -ne $before.id -or $after.status -ne 'RETURNED') {
+            throw 'The completed return was not preserved in the database volume'
+          }
+          Write-Host 'The completed return survived database and server container recreation.'
+      - name: Shut down CI containers
+        if: always()
+        run: docker compose --profile test down -v
