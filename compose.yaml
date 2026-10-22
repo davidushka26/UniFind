@@ -1,0 +1,65 @@
+services:
+  db:
+    image: postgres:18.3-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-campus}
+      POSTGRES_USER: ${POSTGRES_USER:-campus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      target: runtime
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-campus}
+      DB_USER: ${POSTGRES_USER:-campus}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      HOST: 0.0.0.0
+      PORT: 8080
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    stop_grace_period: 20s
+
+  test-db:
+    image: postgres:18.3-alpine
+    profiles: ["test"]
+    environment:
+      POSTGRES_DB: campus_test
+      POSTGRES_USER: ${POSTGRES_USER:-campus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d campus_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  tests:
+    build:
+      context: .
+      target: tests
+    profiles: ["test"]
+    environment:
+      TEST_DB_URL: jdbc:postgresql://test-db:5432/campus_test
+      TEST_DB_USER: ${POSTGRES_USER:-campus}
+      TEST_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    depends_on:
+      test-db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

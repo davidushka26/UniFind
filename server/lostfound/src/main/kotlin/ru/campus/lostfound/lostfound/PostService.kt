@@ -1,0 +1,32 @@
+package ru.campus.lostfound.lostfound
+
+import ru.campus.lostfound.common.*
+import java.time.Clock
+import java.time.LocalDate
+import java.util.UUID
+
+class PostService(private val store: LostFoundStore, private val clock: Clock) {
+    fun create(actor: UUID, details: PostDetails): Post {
+        val validated = details.validated(LocalDate.now(clock))
+        val now = clock.instant()
+        return Post(UUID.randomUUID(), actor, validated, PostStatus.ACTIVE, now, now).also { post ->
+            store.transaction { insert(post) }
+        }
+    }
+    fun get(id: UUID): Post = store.transaction { findPost(id) ?: notFound("Объявление") }
+    fun search(filter: PostFilter): List<Post> = store.transaction { search(filter) }
+    fun edit(actor: UUID, id: UUID, details: PostDetails): Post = store.transaction {
+        val current = lockPost(id) ?: notFound("Объявление")
+        val changed = current.edit(actor, details, clock.instant(), LocalDate.now(clock))
+        update(changed)
+        changed
+    }
+    fun finish(actor: UUID, id: UUID, returned: Boolean): Post = store.transaction {
+        val current = lockPost(id) ?: notFound("Объявление")
+        val now = clock.instant()
+        val changed = current.finish(actor, returned, acceptedClaim(id) != null, now)
+        update(changed)
+        finishClaims(id, returned, now)
+        changed
+    }
+}
