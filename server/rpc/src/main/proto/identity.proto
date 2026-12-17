@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package campus.identity.v1;
+
+option java_package = "ru.campus.lostfound.rpc.identity";
+option java_multiple_files = true;
+
+service IdentityRpc {
+  rpc Register(RegisterAccount) returns (AccountSession);
+  rpc Login(LoginAccount) returns (AccountSession);
+  rpc Authenticate(SessionToken) returns (Account);
+  rpc Logout(SessionToken) returns (LogoutResult);
+}
+
+message RegisterAccount {
+  string name = 1;
+  string email = 2;
+  string password = 3;
+}
+
+message LoginAccount {
+  string email = 1;
+  string password = 2;
+}
+
+message SessionToken {
+  string token = 1;
+}
+
+message Account {
+  string id = 1;
+  string name = 2;
+  string email = 3;
+}
+
+message AccountSession {
+  Account account = 1;
+  string token = 2;
+  string expires_at = 3;
+}
+
+message LogoutResult {}
