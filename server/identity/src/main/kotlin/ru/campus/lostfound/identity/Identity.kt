@@ -7,9 +7,25 @@ import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 
-data class User(val id: UUID, val name: String, val email: String, val passwordHash: String, val createdAt: Instant)
-data class Session(val tokenHash: String, val userId: UUID, val expiresAt: Instant)
-data class LoginResult(val user: User, val token: String, val expiresAt: Instant)
+data class User(
+    val id: UUID,
+    val name: String,
+    val email: String,
+    val passwordHash: String,
+    val createdAt: Instant,
+)
+
+data class Session(
+    val tokenHash: String,
+    val userId: UUID,
+    val expiresAt: Instant,
+)
+
+data class LoginResult(
+    val user: User,
+    val token: String,
+    val expiresAt: Instant,
+)
 
 interface IdentityStore {
     fun <T> transaction(block: IdentityRepository.() -> T): T
@@ -17,20 +33,30 @@ interface IdentityStore {
 
 interface IdentityRepository {
     fun findByEmail(email: String): User?
+
     fun findById(id: UUID): User?
+
     fun insert(user: User)
+
     fun insert(session: Session)
+
     fun findSession(tokenHash: String): Session?
+
     fun deleteSession(tokenHash: String)
 }
 
 interface PasswordHasher {
     fun hash(password: String): String
-    fun verify(password: String, encoded: String): Boolean
+
+    fun verify(
+        password: String,
+        encoded: String,
+    ): Boolean
 }
 
 interface SessionTokens {
     fun generate(): String
+
     fun digest(token: String): String
 }
 
@@ -41,12 +67,17 @@ class IdentityService(
     private val clock: Clock,
     private val sessionLifetime: Duration,
 ) {
-    init { require(!sessionLifetime.isNegative && !sessionLifetime.isZero) }
+    init {
+        require(!sessionLifetime.isNegative && !sessionLifetime.isZero)
+    }
 
-    // This hash also makes login for an unknown email perform the password work.
     private val dummyHash = passwords.hash(UUID.randomUUID().toString())
 
-    fun register(name: String, email: String, password: String): LoginResult {
+    fun register(
+        name: String,
+        email: String,
+        password: String,
+    ): LoginResult {
         val cleanName = checkedText(name, "name", 2, 80)
         val cleanEmail = normalizedEmail(email)
         validatePassword(password)
@@ -58,7 +89,10 @@ class IdentityService(
         }
     }
 
-    fun login(email: String, password: String): LoginResult {
+    fun login(
+        email: String,
+        password: String,
+    ): LoginResult {
         val cleanEmail = normalizedEmail(email)
         validatePassword(password)
         val user = store.transaction { findByEmail(cleanEmail) }

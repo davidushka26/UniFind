@@ -6,7 +6,11 @@ plugins {
 application { mainClass = "ru.campus.lostfound.app.MainKt" }
 dependencies {
     implementation(project(":server:common"))
-    implementation(project(":server:identity"))
+    implementation(project(":server:rpc"))
+    implementation(libs.grpc.netty)
+    implementation(libs.temporal.sdk)
+    testImplementation(project(":server:identity"))
+    testImplementation(project(":server:identity-app"))
     implementation(project(":server:lostfound"))
     implementation(project(":server:storage"))
     implementation(libs.ktor.core)
@@ -31,7 +35,10 @@ tasks.test { useJUnitPlatform { excludeTags("integration") } }
 val integrationTest by tasks.registering(Test::class) {
     description = "Runs API and transaction tests against a real, dedicated PostgreSQL database."
     group = "verification"
-    testClassesDirs = sourceSets.test.get().output.classesDirs
+    testClassesDirs =
+        sourceSets.test
+            .get()
+            .output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform { includeTags("integration") }
     shouldRunAfter(tasks.test)

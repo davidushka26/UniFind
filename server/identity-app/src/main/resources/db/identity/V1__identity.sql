@@ -1,5 +1,3 @@
-CREATE SCHEMA identity;
-
 CREATE TABLE identity.users (
     id UUID PRIMARY KEY,
     name VARCHAR(80) NOT NULL CHECK (char_length(trim(name)) BETWEEN 2 AND 80),

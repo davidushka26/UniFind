@@ -23,25 +23,31 @@ if ($LASTEXITCODE -ne 0 -or $engineType -ne 'linux') {
 }
 $engineVersion = & $DockerCommand version --format '{{.Server.Version}}'
 if ($LASTEXITCODE -ne 0) { throw 'Could not read Docker Engine version.' }
-$composeVersion = & $DockerCommand compose version --short
-if ($LASTEXITCODE -ne 0) { throw 'Docker Compose is unavailable.' }
+$composeExecutable = $DockerCommand
+$composePrefix = @('compose')
+$composeVersion = try { & $DockerCommand compose version --short 2>$null } catch { $null }
+if (($LASTEXITCODE -ne 0 -or -not $composeVersion) -and (Get-Command docker-compose -ErrorAction SilentlyContinue)) {
+    $composeExecutable = 'docker-compose'
+    $composePrefix = @()
+    $composeVersion = & $composeExecutable version --short
+}
+if ($LASTEXITCODE -ne 0 -or -not $composeVersion) { throw 'Docker Compose is unavailable.' }
 
 if (-not (Test-Path -LiteralPath $environmentFile)) { & (Join-Path $PSScriptRoot 'init-env.ps1') }
 [void][System.IO.Directory]::CreateDirectory($reportDirectory)
 
-# Every run has a new project namespace and its own temporary volume.
 if ($projectName -notmatch '^unifind-check-[0-9a-f]{12}$') { throw 'Invalid verification project name.' }
-$composeArguments = @('compose', '--project-directory', $projectRoot, '--env-file', $environmentFile,
+$composeArguments = @('--project-directory', $projectRoot, '--env-file', $environmentFile,
     '-f', $composeFile, '--project-name', $projectName)
 function Invoke-VerificationCompose {
     param([string[]]$ComposeCommand)
-    & $DockerCommand @composeArguments @ComposeCommand
+    & $composeExecutable @composePrefix @composeArguments @ComposeCommand
     if ($LASTEXITCODE -ne 0) { throw "Docker Compose failed: $($ComposeCommand -join ' ')" }
 }
 function Wait-VerificationServer {
     for ($attempt = 0; $attempt -lt 45; $attempt++) {
         try {
-            $health = Invoke-RestMethod "$baseUrl/health" -TimeoutSec 5
+            $health = Invoke-RestMethod -UseBasicParsing "$baseUrl/health" -TimeoutSec 5
             if ($health.status -eq 'UP') { return }
         } catch { }
         Start-Sleep -Seconds 2
@@ -64,15 +70,18 @@ try {
     Invoke-VerificationCompose -ComposeCommand @('-f', (Join-Path $projectRoot 'compose.dev.yaml'), 'config', '--quiet')
     $containersCreated = $true
     Invoke-VerificationCompose -ComposeCommand @('--profile', 'test', 'run', '--build', '--rm', 'tests')
-    Invoke-VerificationCompose -ComposeCommand @('up', '--build', '-d', 'server')
+    Invoke-VerificationCompose -ComposeCommand @('up', '--build', '-d', '--wait', 'server')
     Wait-VerificationServer
     & (Join-Path $PSScriptRoot 'demo.ps1') -BaseUrl $baseUrl
-    $before = (Invoke-RestMethod "$baseUrl/api/v1/posts?status=RETURNED").items |
+    Invoke-VerificationCompose -ComposeCommand @('stop', 'identity')
+    & (Join-Path $PSScriptRoot 'demo.ps1') -BaseUrl $baseUrl -IdentityUnavailable
+    Invoke-VerificationCompose -ComposeCommand @('up', '-d', '--wait', 'identity')
+    $before = (Invoke-RestMethod -UseBasicParsing "$baseUrl/api/v1/posts?status=RETURNED").items |
         Where-Object title -eq 'Headphones found' | Select-Object -First 1
     if (-not $before) { throw 'The completed return is missing.' }
-    Invoke-VerificationCompose -ComposeCommand @('up', '-d', '--force-recreate', 'db', 'server')
+    Invoke-VerificationCompose -ComposeCommand @('up', '-d', '--wait', '--force-recreate', 'db', 'identity-db', 'identity', 'server')
     Wait-VerificationServer
-    $after = Invoke-RestMethod "$baseUrl/api/v1/posts/$($before.id)"
+    $after = Invoke-RestMethod -UseBasicParsing "$baseUrl/api/v1/posts/$($before.id)"
     if ($after.id -ne $before.id -or $after.status -ne 'RETURNED') {
         throw 'The completed return was not preserved after container recreation.'
     }
@@ -80,7 +89,6 @@ try {
 } finally {
     try {
         if ($containersCreated) {
-            # Remove only this newly created verification project's containers and data.
             Invoke-VerificationCompose -ComposeCommand @('--profile', 'test', 'down', '--volumes', '--remove-orphans')
         }
     } finally {
@@ -94,7 +102,7 @@ if ($checksPassed) {
         dockerEngine = [string]$engineVersion
         dockerCompose = [string]$composeVersion
         checks = @('compose-configurations', 'unit-and-postgresql-tests', 'runtime-health',
-            'complete-return-over-http', 'persistence-after-container-recreation')
+            'full-return-and-errors-over-http', 'identity-unavailable', 'persistence-after-container-recreation')
         result = 'PASSED'
     }
     [System.IO.File]::WriteAllText($reportPath, ($report | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))

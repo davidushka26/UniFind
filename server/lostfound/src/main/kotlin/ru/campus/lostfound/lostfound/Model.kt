@@ -6,8 +6,11 @@ import java.time.LocalDate
 import java.util.UUID
 
 enum class PostType { LOST, FOUND }
+
 enum class Category { ELECTRONICS, DOCUMENTS, KEYS, CLOTHING, BAGS, OTHER }
+
 enum class PostStatus { ACTIVE, RETURNED, CLOSED }
+
 enum class ClaimStatus { PENDING, ACCEPTED, REJECTED, WITHDRAWN, COMPLETED, CLOSED }
 
 data class PostDetails(
@@ -32,20 +35,40 @@ data class PostDetails(
 }
 
 data class Post(
-    val id: UUID, val authorId: UUID, val details: PostDetails,
-    val status: PostStatus, val createdAt: Instant, val updatedAt: Instant,
+    val id: UUID,
+    val authorId: UUID,
+    val details: PostDetails,
+    val status: PostStatus,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+    val returnOperationId: UUID? = null,
 ) {
-    fun requireAuthor(actor: UUID) { if (actor != authorId) forbidden() }
+    fun requireAuthor(actor: UUID) {
+        if (actor != authorId) forbidden()
+    }
+
     fun requireActive() {
         if (status != PostStatus.ACTIVE) conflict("POST_INACTIVE", "Объявление уже завершено")
     }
-    fun edit(actor: UUID, replacement: PostDetails, now: Instant, today: LocalDate): Post {
+
+    fun edit(
+        actor: UUID,
+        replacement: PostDetails,
+        now: Instant,
+        today: LocalDate,
+    ): Post {
         requireAuthor(actor)
         requireActive()
         if (replacement.type != details.type) invalid("Тип опубликованного объявления менять нельзя")
         return copy(details = replacement.validated(today), updatedAt = now)
     }
-    fun finish(actor: UUID, returned: Boolean, hasAcceptedClaim: Boolean, now: Instant): Post {
+
+    fun finish(
+        actor: UUID,
+        returned: Boolean,
+        hasAcceptedClaim: Boolean,
+        now: Instant,
+    ): Post {
         requireAuthor(actor)
         requireActive()
         if (returned && !hasAcceptedClaim) conflict("NO_ACCEPTED_CLAIM", "Для возврата нужна принятая заявка")
@@ -54,34 +77,64 @@ data class Post(
 }
 
 data class Claim(
-    val id: UUID, val postId: UUID, val applicantId: UUID, val evidence: String,
-    val contact: String, val status: ClaimStatus, val createdAt: Instant, val updatedAt: Instant,
+    val id: UUID,
+    val postId: UUID,
+    val applicantId: UUID,
+    val evidence: String,
+    val contact: String,
+    val status: ClaimStatus,
+    val createdAt: Instant,
+    val updatedAt: Instant,
 ) {
-    fun accept(post: Post, actor: UUID, anotherAccepted: Boolean, now: Instant): Claim {
+    fun accept(
+        post: Post,
+        actor: UUID,
+        anotherAccepted: Boolean,
+        now: Instant,
+    ): Claim {
         post.requireAuthor(actor)
         post.requireActive()
         requireStatus(ClaimStatus.PENDING)
         if (anotherAccepted) conflict("CLAIM_ALREADY_ACCEPTED", "По объявлению уже принята другая заявка")
         return copy(status = ClaimStatus.ACCEPTED, updatedAt = now)
     }
-    fun reject(post: Post, actor: UUID, now: Instant): Claim {
+
+    fun reject(
+        post: Post,
+        actor: UUID,
+        now: Instant,
+    ): Claim {
         post.requireAuthor(actor)
         post.requireActive()
         requireStatus(ClaimStatus.PENDING)
         return copy(status = ClaimStatus.REJECTED, updatedAt = now)
     }
-    fun cancelAcceptance(post: Post, actor: UUID, now: Instant): Claim {
+
+    fun cancelAcceptance(
+        post: Post,
+        actor: UUID,
+        now: Instant,
+    ): Claim {
         post.requireAuthor(actor)
         post.requireActive()
         requireStatus(ClaimStatus.ACCEPTED)
         return copy(status = ClaimStatus.PENDING, updatedAt = now)
     }
-    fun withdraw(post: Post, actor: UUID, now: Instant): Claim {
+
+    fun withdraw(
+        post: Post,
+        actor: UUID,
+        now: Instant,
+    ): Claim {
         if (actor != applicantId) forbidden()
         post.requireActive()
         if (status !in setOf(ClaimStatus.PENDING, ClaimStatus.ACCEPTED)) invalidTransition()
         return copy(status = ClaimStatus.WITHDRAWN, updatedAt = now)
     }
-    private fun requireStatus(expected: ClaimStatus) { if (status != expected) invalidTransition() }
+
+    private fun requireStatus(expected: ClaimStatus) {
+        if (status != expected) invalidTransition()
+    }
+
     private fun invalidTransition(): Nothing = conflict("INVALID_CLAIM_STATUS", "Действие недоступно для текущего статуса заявки")
 }

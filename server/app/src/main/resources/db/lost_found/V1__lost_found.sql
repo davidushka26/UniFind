@@ -1,8 +1,6 @@
-CREATE SCHEMA lost_found;
-
 CREATE TABLE lost_found.posts (
     id UUID PRIMARY KEY,
-    author_id UUID NOT NULL REFERENCES identity.users(id),
+    author_id UUID NOT NULL,
     type VARCHAR(5) NOT NULL CHECK (type IN ('LOST', 'FOUND')),
     title VARCHAR(120) NOT NULL CHECK (char_length(trim(title)) BETWEEN 3 AND 120),
     description VARCHAR(3000) NOT NULL CHECK (char_length(trim(description)) BETWEEN 10 AND 3000),
@@ -21,7 +19,7 @@ CREATE INDEX posts_category_date_idx ON lost_found.posts(category, event_date);
 CREATE TABLE lost_found.claims (
     id UUID PRIMARY KEY,
     post_id UUID NOT NULL REFERENCES lost_found.posts(id),
-    applicant_id UUID NOT NULL REFERENCES identity.users(id),
+    applicant_id UUID NOT NULL,
     evidence VARCHAR(2000) NOT NULL CHECK (char_length(trim(evidence)) BETWEEN 10 AND 2000),
     contact VARCHAR(200) NOT NULL CHECK (char_length(trim(contact)) BETWEEN 3 AND 200),
     status VARCHAR(10) NOT NULL CHECK (status IN ('PENDING', 'ACCEPTED', 'REJECTED', 'WITHDRAWN', 'COMPLETED', 'CLOSED')),

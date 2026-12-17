@@ -1,13 +1,18 @@
 $ErrorActionPreference = 'Stop'
-$destination = Join-Path (Split-Path $PSScriptRoot -Parent) '.env'
-if (Test-Path -LiteralPath $destination) {
-    Write-Host '.env already exists; no changes made.'
-    exit 0
+$root = Split-Path $PSScriptRoot -Parent
+$target = Join-Path $root '.env'
+if (Test-Path -LiteralPath $target) {
+    Write-Host '.env already exists.'
+    return
 }
-$bytes = New-Object byte[] 32
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-$password = [Convert]::ToBase64String($bytes)
-$template = Get-Content -Raw (Join-Path (Split-Path $PSScriptRoot -Parent) '.env.example')
-[System.IO.File]::WriteAllText($destination, $template.Replace('POSTGRES_PASSWORD=', "POSTGRES_PASSWORD=$password"), [System.Text.UTF8Encoding]::new($false))
-Write-Host 'Created .env with a random database password.'
+
+$template = Get-Content -Raw -LiteralPath (Join-Path $root '.env.example')
+foreach ($key in @('POSTGRES_PASSWORD', 'IDENTITY_DB_PASSWORD', 'TEMPORAL_DB_PASSWORD')) {
+    $random = [byte[]]::new(32)
+    $generator = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $generator.GetBytes($random) } finally { $generator.Dispose() }
+    $password = -join ($random | ForEach-Object { $_.ToString('x2') })
+    $template = $template -replace "(?m)^$key=(?=\r?$)", "$key=$password"
+}
+[IO.File]::WriteAllText($target, $template, [Text.UTF8Encoding]::new($false))
+Write-Host 'Created .env with separate database passwords.'

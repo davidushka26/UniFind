@@ -1,6 +1,8 @@
 package ru.campus.lostfound.app
 
 import org.junit.jupiter.api.Test
+import ru.campus.lostfound.identity.runtime.Pbkdf2Passwords
+import ru.campus.lostfound.identity.runtime.SecureSessionTokens
 import kotlin.test.*
 
 class SecurityTest {
@@ -14,6 +16,7 @@ class SecurityTest {
         assertFalse(passwords.verify("anything", "invalid"))
         assertFalse(first.contains("some long password"))
     }
+
     @Test fun `session tokens are random and only their digest is stored`() {
         val tokens = SecureSessionTokens()
         val token = tokens.generate()
@@ -23,9 +26,18 @@ class SecurityTest {
         assertNotEquals(token, tokens.digest(token))
         assertEquals(tokens.digest(token), tokens.digest(token))
     }
+
     @Test fun `configuration fails early without secrets or with invalid numbers`() {
         assertFailsWith<IllegalStateException> { AppConfig.fromEnvironment(emptyMap()) }
-        assertFailsWith<IllegalArgumentException> { AppConfig.fromEnvironment(mapOf(
-            "DB_URL" to "jdbc:postgresql://localhost/campus", "DB_USER" to "campus", "DB_PASSWORD" to "test-only", "PORT" to "0")) }
+        assertFailsWith<IllegalArgumentException> {
+            AppConfig.fromEnvironment(
+                mapOf(
+                    "DB_URL" to "jdbc:postgresql://localhost/campus",
+                    "DB_USER" to "campus",
+                    "DB_PASSWORD" to "test-only",
+                    "PORT" to "0",
+                ),
+            )
+        }
     }
 }

@@ -13,21 +13,24 @@ import io.ktor.server.plugins.statuspages.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import ru.campus.lostfound.common.*
-import ru.campus.lostfound.identity.IdentityService
-import ru.campus.lostfound.lostfound.*
 import org.slf4j.event.Level
+import ru.campus.lostfound.common.*
+import ru.campus.lostfound.lostfound.*
 import java.util.UUID
 
-suspend fun <T> blocking(block: () -> T): T = withContext(Dispatchers.IO) { block() }
-
-fun Application.apiModule(identity: IdentityService, posts: PostService, claims: ClaimService, healthy: () -> Boolean) {
+fun Application.apiModule(
+    identity: IdentityClient,
+    posts: PostService,
+    claims: ClaimService,
+    healthy: () -> Boolean,
+    returnItem: suspend (UUID, UUID) -> Post,
+) {
     install(ContentNegotiation) { json() }
     install(CallId) {
         generate { UUID.randomUUID().toString() }
@@ -39,13 +42,17 @@ fun Application.apiModule(identity: IdentityService, posts: PostService, claims:
     }
     install(StatusPages) {
         exception<BusinessException> { call, cause ->
-            val status = when (cause.kind) {
-                ErrorKind.VALIDATION -> HttpStatusCode.BadRequest
-                ErrorKind.UNAUTHENTICATED -> HttpStatusCode.Unauthorized
-                ErrorKind.FORBIDDEN -> HttpStatusCode.Forbidden
-                ErrorKind.NOT_FOUND -> HttpStatusCode.NotFound
-                ErrorKind.CONFLICT -> HttpStatusCode.Conflict
-            }
+            val status =
+                when (cause.kind) {
+                    ErrorKind.VALIDATION -> HttpStatusCode.BadRequest
+                    ErrorKind.UNAUTHENTICATED -> HttpStatusCode.Unauthorized
+                    ErrorKind.FORBIDDEN -> HttpStatusCode.Forbidden
+                    ErrorKind.NOT_FOUND -> HttpStatusCode.NotFound
+                    ErrorKind.CONFLICT -> HttpStatusCode.Conflict
+                    ErrorKind.UNAVAILABLE -> HttpStatusCode.ServiceUnavailable
+                    ErrorKind.TIMEOUT -> HttpStatusCode.GatewayTimeout
+                    ErrorKind.UPSTREAM -> HttpStatusCode.BadGateway
+                }
             if (status == HttpStatusCode.Unauthorized) call.response.header(HttpHeaders.WWWAuthenticate, "Bearer realm=\"campus\"")
             call.error(status, cause.code, cause.message)
         }
@@ -60,87 +67,101 @@ fun Application.apiModule(identity: IdentityService, posts: PostService, claims:
             call.error(HttpStatusCode.InternalServerError, "INTERNAL_ERROR", "Внутренняя ошибка сервера")
         }
         status(HttpStatusCode.Unauthorized, HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed, HttpStatusCode.NotAcceptable, HttpStatusCode.UnsupportedMediaType) { call, status ->
-            call.error(status, when (status) {
-                HttpStatusCode.Unauthorized -> "UNAUTHENTICATED"
-                HttpStatusCode.NotFound -> "NOT_FOUND"
-                HttpStatusCode.MethodNotAllowed -> "METHOD_NOT_ALLOWED"
-                HttpStatusCode.NotAcceptable -> "NOT_ACCEPTABLE"
-                else -> "UNSUPPORTED_MEDIA_TYPE"
-            }, status.description)
+            call.error(
+                status,
+                when (status) {
+                    HttpStatusCode.Unauthorized -> "UNAUTHENTICATED"
+                    HttpStatusCode.NotFound -> "NOT_FOUND"
+                    HttpStatusCode.MethodNotAllowed -> "METHOD_NOT_ALLOWED"
+                    HttpStatusCode.NotAcceptable -> "NOT_ACCEPTABLE"
+                    else -> "UNSUPPORTED_MEDIA_TYPE"
+                },
+                status.description,
+            )
         }
     }
     install(Authentication) {
         bearer("session") {
             realm = "campus"
-            authenticate { credential -> blocking { identity.authenticate(credential.token) }?.let { UserIdPrincipal(it.id.toString()) } }
+            authenticate { credential -> identity.authenticate(credential.token) }
         }
     }
     routing {
         get("/health") {
-            val ok = blocking(healthy)
+            val ok = withContext(Dispatchers.IO) { healthy() }
             call.respond(if (ok) HttpStatusCode.OK else HttpStatusCode.ServiceUnavailable, HealthResponse(if (ok) "UP" else "DOWN"))
         }
         route("/api/v1") {
             identityRoutes(identity)
-            postRoutes(posts, claims)
+            postRoutes(posts, claims, returnItem)
         }
     }
 }
-private suspend fun ApplicationCall.error(status: HttpStatusCode, code: String, message: String) {
-    // Error responses remain JSON even if the client requested an unsupported representation.
+
+private suspend fun ApplicationCall.error(
+    status: HttpStatusCode,
+    code: String,
+    message: String,
+) {
     respondText(Json.encodeToString(ApiError(code, message, callId ?: "unknown")), ContentType.Application.Json, status)
 }
 
-private fun Route.identityRoutes(identity: IdentityService) {
+private fun Route.identityRoutes(identity: IdentityClient) {
     route("/auth") {
         post("/register") {
             val body = call.receive<RegisterRequest>()
-            val result = blocking { identity.register(body.name, body.email, body.password) }
+            val result = identity.register(body)
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(HttpStatusCode.Created, result.response())
+            call.respond(HttpStatusCode.Created, result)
         }
         post("/login") {
             val body = call.receive<LoginRequest>()
-            val result = blocking { identity.login(body.email, body.password) }
+            val result = identity.login(body)
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(result.response())
+            call.respond(result)
         }
         authenticate("session") {
             post("/logout") {
                 val token = call.request.headers[HttpHeaders.Authorization]!!.substringAfter(' ')
-                blocking { identity.logout(token) }
+                identity.logout(token)
                 call.respond(HttpStatusCode.NoContent)
             }
         }
     }
     authenticate("session") {
         get("/me") {
-            val token = call.request.headers[HttpHeaders.Authorization]!!.substringAfter(' ')
-            val user = blocking { identity.authenticate(token) } ?: unauthenticated()
+            val user = call.principal<UserResponse>() ?: unauthenticated()
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(user.response())
+            call.respond(user)
         }
     }
 }
 
-private fun Route.postRoutes(posts: PostService, claims: ClaimService) {
+private fun Route.postRoutes(
+    posts: PostService,
+    claims: ClaimService,
+    returnItem: suspend (UUID, UUID) -> Post,
+) {
     get("/posts") {
         val filter = call.filter()
-        call.respond(PostPage(blocking { posts.search(filter) }.map { it.response() }, filter.page.limit, filter.page.offset))
+        val results = withContext(Dispatchers.IO) { posts.search(filter) }
+        call.respond(PostPage(results.map { it.response() }, filter.page.limit, filter.page.offset))
     }
     get("/posts/{postId}") {
         val id = call.id("postId")
-        call.respond(blocking { posts.get(id) }.response())
+        val post = withContext(Dispatchers.IO) { posts.get(id) }
+        call.respond(post.response())
     }
     authenticate("session") {
         get("/me/posts") {
             val filter = call.filter(call.actor())
-            call.respond(PostPage(blocking { posts.search(filter) }.map { it.response() }, filter.page.limit, filter.page.offset))
+            val results = withContext(Dispatchers.IO) { posts.search(filter) }
+            call.respond(PostPage(results.map { it.response() }, filter.page.limit, filter.page.offset))
         }
         post("/posts") {
             val actor = call.actor()
             val details = call.receive<PostRequest>().domain()
-            val result = blocking { posts.create(actor, details) }
+            val result = withContext(Dispatchers.IO) { posts.create(actor, details) }
             call.response.header(HttpHeaders.Location, "/api/v1/posts/${result.id}")
             call.respond(HttpStatusCode.Created, result.response())
         }
@@ -148,23 +169,25 @@ private fun Route.postRoutes(posts: PostService, claims: ClaimService) {
             val actor = call.actor()
             val id = call.id("postId")
             val details = call.receive<PostRequest>().domain()
-            call.respond(blocking { posts.edit(actor, id, details) }.response())
+            val post = withContext(Dispatchers.IO) { posts.edit(actor, id, details) }
+            call.respond(post.response())
         }
         post("/posts/{postId}/return") {
             val actor = call.actor()
             val id = call.id("postId")
-            call.respond(blocking { posts.finish(actor, id, returned = true) }.response())
+            call.respond(returnItem(actor, id).response())
         }
         post("/posts/{postId}/close") {
             val actor = call.actor()
             val id = call.id("postId")
-            call.respond(blocking { posts.finish(actor, id, returned = false) }.response())
+            val post = withContext(Dispatchers.IO) { posts.finish(actor, id, returned = false) }
+            call.respond(post.response())
         }
         post("/posts/{postId}/claims") {
             val actor = call.actor()
             val id = call.id("postId")
             val body = call.receive<ClaimRequest>()
-            val claim = blocking { claims.submit(actor, id, body.evidence, body.contact) }
+            val claim = withContext(Dispatchers.IO) { claims.submit(actor, id, body.evidence, body.contact) }
             call.response.header(HttpHeaders.Location, "/api/v1/claims/${claim.id}")
             call.respond(HttpStatusCode.Created, claim.response())
         }
@@ -173,27 +196,36 @@ private fun Route.postRoutes(posts: PostService, claims: ClaimService) {
             val id = call.id("postId")
             val page = call.page()
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(ClaimPage(blocking { claims.forPost(actor, id, page) }.map { it.response() }, page.limit, page.offset))
+            val results = withContext(Dispatchers.IO) { claims.forPost(actor, id, page) }
+            call.respond(ClaimPage(results.map { it.response() }, page.limit, page.offset))
         }
         get("/me/claims") {
             val actor = call.actor()
             val page = call.page()
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(ClaimPage(blocking { claims.mine(actor, page) }.map { it.response() }, page.limit, page.offset))
+            val results = withContext(Dispatchers.IO) { claims.mine(actor, page) }
+            call.respond(ClaimPage(results.map { it.response() }, page.limit, page.offset))
         }
         get("/claims/{claimId}") {
             val actor = call.actor()
             val id = call.id("claimId")
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respond(blocking { claims.get(actor, id) }.response())
+            val claim = withContext(Dispatchers.IO) { claims.get(actor, id) }
+            call.respond(claim.response())
         }
-        val actions = mapOf("accept" to ClaimAction.ACCEPT, "reject" to ClaimAction.REJECT,
-            "cancel-acceptance" to ClaimAction.CANCEL_ACCEPTANCE, "withdraw" to ClaimAction.WITHDRAW)
+        val actions =
+            mapOf(
+                "accept" to ClaimAction.ACCEPT,
+                "reject" to ClaimAction.REJECT,
+                "cancel-acceptance" to ClaimAction.CANCEL_ACCEPTANCE,
+                "withdraw" to ClaimAction.WITHDRAW,
+            )
         actions.forEach { (path, action) ->
             post("/claims/{claimId}/$path") {
                 val actor = call.actor()
                 val id = call.id("claimId")
-                call.respond(blocking { claims.change(actor, id, action) }.response())
+                val claim = withContext(Dispatchers.IO) { claims.change(actor, id, action) }
+                call.respond(claim.response())
             }
         }
     }
