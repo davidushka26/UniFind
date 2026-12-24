@@ -1,0 +1,14 @@
+name: Server checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Compose, Kotlin tests and the deployed workflow
+        shell: pwsh
+        run: ./scripts/verify-docker.ps1
