@@ -12,3 +12,6 @@ out/
 *.hprof
 .DS_Store
 Thumbs.db
+
+local.properties
+
